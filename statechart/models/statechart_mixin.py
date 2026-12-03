@@ -312,15 +312,23 @@ class StatechartMixin(models.AbstractModel):
         return res
 
     @api.model
-    def _get_sc_event_allowed_field_names(self):
-        event_names = self._statechart.events_for()
+    def _get_sc_event_allowed_field_names(self, events_to_ignore=None):
+        event_names = set(self._statechart.events_for()) - set(events_to_ignore or [])
         return [
             _sc_make_event_allowed_field_name(event_name) for event_name in event_names
         ]
 
+    def _sc_allowed_event_fields_for_context(self):
+        # context ``ignore_for_has_allowed_events``: events that do not count
+        # (e.g. cancel / refuse for a « to validate » list), as in the 16 / 18
+        # has_allowed_events patch (acsone/scobidoo PR #47)
+        return self._get_sc_event_allowed_field_names(
+            self.env.context.get("ignore_for_has_allowed_events")
+        )
+
     @api.depends("sc_state")
     def _compute_sc_has_allowed_events(self):
-        sc_fields = self._get_sc_event_allowed_field_names()
+        sc_fields = self._sc_allowed_event_fields_for_context()
         for rec in self:
             rec.sc_has_allowed_events = any([rec[f] for f in sc_fields])
 
@@ -333,9 +341,12 @@ class StatechartMixin(models.AbstractModel):
         # Odoo 19 normalizes boolean conditions to ('in'|'not in', [True])
         if operator not in ("in", "not in"):
             return NotImplemented
+        # evaluated here rather than through the cached field value: one call
+        # may search with several ignore lists (budget dashboard boxes)
+        sc_fields = self._sc_allowed_event_fields_for_context()
         records = self.search(self._get_sc_has_allowed_events_pre_filter())
         domain = [
-            ("id", "in", [rec.id for rec in records if rec.sc_has_allowed_events])
+            ("id", "in", [rec.id for rec in records if any(rec[f] for f in sc_fields)])
         ]
         if operator == "in":
             return domain
